@@ -1,0 +1,203 @@
+{% extends "base.html" %}
+{% block title %}CertGuard — Key Registry{% endblock %}
+
+{% block content %}
+<div class="d-flex align-items-center justify-content-between mb-2">
+  <h2 class="fw-bold mb-0"><i class="bi bi-journal-text text-secondary me-2"></i>Key Registry</h2>
+  <button class="btn btn-sm btn-outline-secondary" onclick="location.reload()">
+    <i class="bi bi-arrow-clockwise me-1"></i>Refresh
+  </button>
+</div>
+<p class="text-muted mb-4">Tamper-evident, blockchain-style log of all registered authority public keys.</p>
+
+<!-- Summary -->
+<div class="row g-3 mb-4">
+  <div class="col">
+    <div class="card border-0 bg-white shadow-sm text-center py-3">
+      <div class="fs-2 fw-bold">{{ stats.total }}</div>
+      <div class="text-muted small">Total</div>
+    </div>
+  </div>
+  <div class="col">
+    <div class="card border-0 bg-white shadow-sm text-center py-3">
+      <div class="fs-2 fw-bold text-success">{{ stats.active }}</div>
+      <div class="text-muted small">Active</div>
+    </div>
+  </div>
+  <div class="col">
+    <div class="card border-0 bg-white shadow-sm text-center py-3">
+      <div class="fs-2 fw-bold text-primary">{{ stats.rotated }}</div>
+      <div class="text-muted small">Rotated</div>
+    </div>
+  </div>
+  <div class="col">
+    <div class="card border-0 bg-white shadow-sm text-center py-3">
+      <div class="fs-2 fw-bold text-warning">{{ stats.expired }}</div>
+      <div class="text-muted small">Expired</div>
+    </div>
+  </div>
+  <div class="col">
+    <div class="card border-0 bg-white shadow-sm text-center py-3">
+      <div class="fs-2 fw-bold text-danger">{{ stats.revoked }}</div>
+      <div class="text-muted small">Revoked</div>
+    </div>
+  </div>
+</div>
+
+{% if log %}
+<div class="card shadow-sm border-0">
+  <div class="card-body p-0">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead class="table-dark">
+          <tr>
+            <th class="ps-4">#</th>
+            <th>Authority</th>
+            <th>Fingerprint</th>
+            <th>Registered</th>
+            <th>Expires</th>
+            <th>Status</th>
+            <th class="text-end pe-4">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for entry in log %}
+          {% set is_expired = entry.expires_at and entry.expires_at < now and not entry.revoked and not entry.rotated %}
+          <tr {% if entry.revoked %}class="table-danger"
+              {% elif entry.rotated %}class="table-primary"
+              {% elif is_expired %}class="table-warning"
+              {% endif %}>
+            <td class="ps-4 text-muted">{{ entry.id }}</td>
+            <td class="fw-semibold">{{ entry.authority }}</td>
+            <td><code class="small">{{ entry.fingerprint[:16] }}…</code></td>
+            <td class="text-muted small">{{ entry.timestamp[:19].replace("T", " ") }} UTC</td>
+            <td class="small">
+              {% if entry.expires_at %}
+                {% if is_expired %}
+                  <span class="text-danger fw-semibold">{{ entry.expires_at[:10] }}</span>
+                {% else %}
+                  {{ entry.expires_at[:10] }}
+                {% endif %}
+              {% else %}
+                <span class="text-muted">—</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if entry.revoked %}
+                <span class="badge bg-danger">REVOKED</span>
+                {% if entry.revoked_at %}
+                  <div class="text-muted" style="font-size:0.75rem;">{{ entry.revoked_at[:19].replace("T", " ") }} UTC</div>
+                {% endif %}
+              {% elif entry.rotated %}
+                <span class="badge bg-primary">Rotated</span>
+                {% if entry.rotated_at %}
+                  <div class="text-muted" style="font-size:0.75rem;">{{ entry.rotated_at[:19].replace("T", " ") }} UTC</div>
+                {% endif %}
+              {% elif is_expired %}
+                <span class="badge bg-warning text-dark">EXPIRED</span>
+              {% else %}
+                <span class="badge bg-success">Active</span>
+                {% if entry.rotated_from %}
+                  <div class="text-muted" style="font-size:0.75rem;">rotated from #{{ entry.rotated_from }}</div>
+                {% endif %}
+              {% endif %}
+            </td>
+            <td class="text-end pe-4">
+              {% if not entry.revoked and not entry.rotated %}
+              <button
+                class="btn btn-sm btn-outline-danger"
+                onclick="revokeKey('{{ entry.authority }}')"
+              >
+                <i class="bi bi-slash-circle me-1"></i>Revoke
+              </button>
+              {% else %}
+              <span class="text-muted small">—</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<p class="text-muted small mt-3">
+  <i class="bi bi-link-45deg me-1"></i>
+  Each entry chains to the previous via <code>prev_hash</code> (SHA-256), forming a tamper-evident log.
+</p>
+
+{% else %}
+<div class="card border-0 shadow-sm">
+  <div class="card-body text-center py-5 text-muted">
+    <i class="bi bi-inbox display-4 mb-3 d-block"></i>
+    No keys registered yet. Generate an authority keypair from the <a href="/">home page</a>.
+  </div>
+</div>
+{% endif %}
+
+<!-- Revoke confirmation modal -->
+<div class="modal fade" id="revokeModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-slash-circle text-danger me-2"></i>Confirm Revocation</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        Revoke authority <strong id="revokeTarget"></strong>? This will invalidate all certificates signed by this key.
+        <div class="alert alert-warning mt-3 mb-0 small"><i class="bi bi-exclamation-triangle-fill me-1"></i>This action cannot be undone.</div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button class="btn btn-danger" id="confirmRevokeBtn">
+          <i class="bi bi-slash-circle me-1"></i>Revoke
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let pendingAuthority = null;
+const revokeModal = new bootstrap.Modal(document.getElementById("revokeModal"));
+
+function revokeKey(authority) {
+  pendingAuthority = authority;
+  document.getElementById("revokeTarget").textContent = authority;
+  revokeModal.show();
+}
+
+document.getElementById("confirmRevokeBtn").addEventListener("click", async function() {
+  if (!pendingAuthority) return;
+
+  const btn = this;
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>Revoking…`;
+
+  try {
+    const res = await fetch("/api/revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ authority: pendingAuthority })
+    });
+    const data = await res.json();
+
+    if (res.ok && data.status === "revoked") {
+      revokeModal.hide();
+      location.reload();
+    } else {
+      alert("Revocation failed: " + (data.error || "Unknown error"));
+    }
+  } catch (err) {
+    alert("Request failed: " + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = `<i class="bi bi-slash-circle me-1"></i>Revoke`;
+    pendingAuthority = null;
+  }
+});
+</script>
+{% endblock %}

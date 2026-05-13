@@ -1,0 +1,342 @@
+{% extends "base.html" %}
+{% block title %}CertGuard — Selective Disclosure{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-md-9">
+
+    <h2 class="fw-bold mb-1">
+      <i class="bi bi-shield-shaded text-primary me-2"></i>Selective Disclosure
+    </h2>
+    <p class="text-muted mb-4">
+      Prove specific fields from a signed credential <strong>without revealing the rest</strong>.
+      Upload a credential certificate, choose which fields to disclose, and verify the proof.
+    </p>
+
+    <!-- Tabs -->
+    <ul class="nav nav-tabs mb-4" id="disclosureTabs">
+      <li class="nav-item">
+        <button class="nav-link active" id="tab-generate-btn" onclick="switchTab('generate')">
+          <i class="bi bi-funnel-fill me-1"></i>Create Disclosure Proof
+        </button>
+      </li>
+      <li class="nav-item">
+        <button class="nav-link" id="tab-verify-btn" onclick="switchTab('verify')">
+          <i class="bi bi-patch-check-fill me-1"></i>Verify a Proof
+        </button>
+      </li>
+    </ul>
+
+    <!-- ── Tab 1: Generate Proof ────────────────────────────────────────── -->
+    <div id="tab-generate">
+
+      <div class="card shadow-sm border-0">
+        <div class="card-body p-4">
+          <h5 class="fw-bold mb-3">Step 1 — Upload Credential Certificate</h5>
+          <input type="file" id="certUpload" class="form-control mb-3" accept=".cert,application/json"
+                 onchange="loadCert(this)" />
+          <div id="certError" class="d-none"></div>
+        </div>
+      </div>
+
+      <!-- Field selector (shown after cert is loaded) -->
+      <div id="fieldSelector" class="card shadow-sm border-0 mt-4 d-none">
+        <div class="card-body p-4">
+          <h5 class="fw-bold mb-1">Step 2 — Choose Fields to Disclose</h5>
+          <p class="text-muted small mb-3">
+            Checked fields will be <strong>revealed and verified</strong>.
+            Unchecked fields remain <strong>completely hidden</strong> — not even their hashes are included in the proof.
+          </p>
+
+          <div class="row g-2 mb-3" id="fieldCheckboxes"></div>
+
+          <div class="d-flex gap-2 mb-4">
+            <button class="btn btn-sm btn-outline-secondary" onclick="selectAll(true)">Select All</button>
+            <button class="btn btn-sm btn-outline-secondary" onclick="selectAll(false)">Deselect All</button>
+          </div>
+
+          <button class="btn btn-primary w-100" id="generateBtn" onclick="generateAndVerify()">
+            <i class="bi bi-shield-shaded me-1"></i>Generate Proof &amp; Verify
+          </button>
+        </div>
+      </div>
+
+      <!-- Result of generate + verify -->
+      <div id="generateResult" class="mt-4"></div>
+
+    </div>
+
+    <!-- ── Tab 2: Verify Existing Proof ────────────────────────────────── -->
+    <div id="tab-verify" class="d-none">
+
+      <div class="card shadow-sm border-0">
+        <div class="card-body p-4">
+          <h5 class="fw-bold mb-3">Verify a Disclosure Proof</h5>
+          <p class="text-muted small mb-3">
+            Upload a <code>.disclosure.json</code> file previously generated from a credential.
+            CertGuard will verify the Merkle proofs and RSA signature without needing the original cert.
+          </p>
+          <input type="file" id="proofUpload" class="form-control mb-4" accept=".json,application/json" />
+          <button class="btn btn-primary w-100" id="verifyProofBtn" onclick="verifyUploadedProof()">
+            <i class="bi bi-patch-check-fill me-1"></i>Verify Proof
+          </button>
+          <div id="verifyProofResult" class="mt-4"></div>
+        </div>
+      </div>
+
+    </div>
+
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let loadedCert = null;
+
+// ── Tab switching ────────────────────────────────────────────────────────────
+function switchTab(tab) {
+  ["generate","verify"].forEach(t => {
+    document.getElementById(`tab-${t}`).classList.toggle("d-none", t !== tab);
+    document.getElementById(`tab-${t}-btn`).classList.toggle("active", t === tab);
+  });
+}
+
+// ── Load and parse a .cert file ──────────────────────────────────────────────
+async function loadCert(input) {
+  const errDiv = document.getElementById("certError");
+  const selector = document.getElementById("fieldSelector");
+  errDiv.classList.add("d-none");
+  selector.classList.add("d-none");
+  loadedCert = null;
+
+  if (!input.files[0]) return;
+  try {
+    const text = await input.files[0].text();
+    const cert = JSON.parse(text);
+
+    if (cert.type !== "selective") {
+      errDiv.innerHTML = `<div class="alert alert-warning">This is not a selective credential certificate. Use a <code>.cert</code> file generated from the <a href="/selective-issuer">Sign Credentials</a> page.</div>`;
+      errDiv.classList.remove("d-none");
+      return;
+    }
+
+    loadedCert = cert;
+    renderFieldCheckboxes(cert);
+    selector.classList.remove("d-none");
+
+  } catch (e) {
+    errDiv.innerHTML = `<div class="alert alert-danger">Could not parse certificate: ${e.message}</div>`;
+    errDiv.classList.remove("d-none");
+  }
+}
+
+function renderFieldCheckboxes(cert) {
+  const container = document.getElementById("fieldCheckboxes");
+  container.innerHTML = "";
+  const sortedFields = Object.entries(cert.fields).sort((a,b) => a[1].index - b[1].index);
+  for (const [name, fd] of sortedFields) {
+    container.innerHTML += `
+      <div class="col-sm-6 col-md-4">
+        <div class="form-check card border p-2 m-0 h-100">
+          <input class="form-check-input field-checkbox" type="checkbox"
+                 id="chk_${name}" value="${name}" checked />
+          <label class="form-check-label ms-1 w-100" for="chk_${name}">
+            <div class="fw-semibold small">${name}</div>
+            <div class="text-muted" style="font-size:.8rem;">${fd.value}</div>
+          </label>
+        </div>
+      </div>`;
+  }
+}
+
+function selectAll(state) {
+  document.querySelectorAll(".field-checkbox").forEach(cb => cb.checked = state);
+}
+
+// ── Generate proof and verify inline ────────────────────────────────────────
+async function generateAndVerify() {
+  const btn       = document.getElementById("generateBtn");
+  const resultDiv = document.getElementById("generateResult");
+
+  const selected = Array.from(document.querySelectorAll(".field-checkbox:checked")).map(cb => cb.value);
+  if (selected.length === 0) {
+    resultDiv.innerHTML = `<div class="alert alert-warning">Select at least one field to disclose.</div>`;
+    return;
+  }
+
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>Generating proof…`;
+  resultDiv.innerHTML = "";
+
+  try {
+    // 1. Generate the disclosure proof
+    const proofRes = await fetch("/api/generate-proof", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cert: loadedCert, reveal_fields: selected })
+    });
+    if (!proofRes.ok) {
+      const d = await proofRes.json();
+      throw new Error(d.error || "Proof generation failed");
+    }
+    const disclosure = await proofRes.json();
+
+    // 2. Verify it immediately
+    btn.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>Verifying…`;
+    const verifyRes = await fetch("/api/verify-selective", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(disclosure)
+    });
+    const verifyData = await verifyRes.json();
+
+    // 3. Offer the disclosure file for download
+    const disclosureStr = JSON.stringify(disclosure, null, 2);
+    const dlName = `${loadedCert.authority}_disclosure.json`;
+
+    renderDisclosureResult(verifyData, disclosure, disclosureStr, dlName);
+
+  } catch (err) {
+    resultDiv.innerHTML = `<div class="alert alert-danger"><i class="bi bi-x-circle-fill me-2"></i>${err.message}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = `<i class="bi bi-shield-shaded me-1"></i>Generate Proof &amp; Verify`;
+  }
+}
+
+// ── Verify an uploaded .disclosure.json ──────────────────────────────────────
+async function verifyUploadedProof() {
+  const input     = document.getElementById("proofUpload");
+  const btn       = document.getElementById("verifyProofBtn");
+  const resultDiv = document.getElementById("verifyProofResult");
+
+  if (!input.files[0]) {
+    resultDiv.innerHTML = `<div class="alert alert-warning">Please select a disclosure proof file.</div>`;
+    return;
+  }
+
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>Verifying…`;
+  resultDiv.innerHTML = "";
+
+  try {
+    const text       = await input.files[0].text();
+    const disclosure = JSON.parse(text);
+
+    const res  = await fetch("/api/verify-selective", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(disclosure)
+    });
+    const data = await res.json();
+    renderDisclosureResult(data, disclosure, null, null);
+
+  } catch (err) {
+    resultDiv.innerHTML = `<div class="alert alert-danger"><i class="bi bi-x-circle-fill me-2"></i>${err.message}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = `<i class="bi bi-patch-check-fill me-1"></i>Verify Proof`;
+  }
+}
+
+// ── Shared result renderer ───────────────────────────────────────────────────
+function renderDisclosureResult(data, disclosure, disclosureStr, dlName) {
+  const resultDiv = document.getElementById(
+    document.getElementById("tab-generate").classList.contains("d-none")
+      ? "verifyProofResult" : "generateResult"
+  );
+
+  let html = "";
+
+  if (data.result === "AUTHENTIC") {
+    // Build disclosed fields table
+    let fieldRows = "";
+    for (const [name, fd] of Object.entries(disclosure.disclosed || {})) {
+      const steps = (fd.proof || []).length;
+      fieldRows += `
+        <tr>
+          <td><code>${name}</code></td>
+          <td class="fw-semibold">${fd.value}</td>
+          <td class="text-center"><span class="badge bg-success"><i class="bi bi-check-lg me-1"></i>Verified (${steps} proof steps)</span></td>
+        </tr>`;
+    }
+
+    const hidden = data.hidden_fields || 0;
+
+    html += `
+      <div class="alert alert-success p-4">
+        <div class="d-flex align-items-center gap-3 mb-2">
+          <i class="bi bi-shield-fill-check display-5"></i>
+          <div>
+            <h4 class="mb-0 fw-bold">AUTHENTIC</h4>
+            <span class="text-muted small">Merkle proofs and RSA signature verified</span>
+          </div>
+        </div>
+        <hr/>
+        <div class="row small mb-3">
+          <div class="col-sm-3 text-muted">Authority</div>
+          <div class="col-sm-9 fw-semibold">${data.authority}</div>
+          <div class="col-sm-3 text-muted mt-1">Signed At</div>
+          <div class="col-sm-9 mt-1">${data.signed_at} UTC</div>
+          <div class="col-sm-3 text-muted mt-1">Fields Disclosed</div>
+          <div class="col-sm-9 mt-1">
+            <span class="badge bg-success me-1">${data.disclosed_fields.length} revealed</span>
+            <span class="badge bg-secondary">${hidden} hidden</span>
+          </div>
+        </div>
+        <table class="table table-sm table-bordered mb-0 small">
+          <thead class="table-light"><tr><th>Field</th><th>Value</th><th>Proof</th></tr></thead>
+          <tbody>${fieldRows}</tbody>
+        </table>
+      </div>`;
+
+    if (hidden > 0) {
+      html += `
+        <div class="alert alert-info mt-2 small mb-0">
+          <i class="bi bi-eye-slash-fill me-1"></i>
+          <strong>${hidden} field${hidden > 1 ? "s" : ""} remain hidden.</strong>
+          The verifier has proven the disclosed fields are part of the signed credential
+          without learning anything about the hidden fields — not even their values.
+        </div>`;
+    }
+
+    if (disclosureStr && dlName) {
+      html += `
+        <button class="btn btn-outline-success btn-sm mt-3"
+                onclick='downloadDisclosure(${JSON.stringify(disclosureStr)}, ${JSON.stringify(dlName)})'>
+          <i class="bi bi-download me-1"></i>Download Disclosure Proof (${dlName})
+        </button>`;
+    }
+
+  } else {
+    html += `
+      <div class="alert alert-danger p-4">
+        <div class="d-flex align-items-center gap-3 mb-2">
+          <i class="bi bi-shield-fill-x display-5"></i>
+          <div>
+            <h4 class="mb-0 fw-bold">REJECTED</h4>
+            <span class="text-muted small">Verification failed</span>
+          </div>
+        </div>
+        <hr/>
+        <div class="small">
+          <span class="text-muted">Reason: </span>
+          <strong>${data.reason || "Unknown error"}</strong>
+        </div>
+      </div>`;
+  }
+
+  resultDiv.innerHTML = html;
+}
+
+function downloadDisclosure(text, filename) {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  const a   = Object.assign(document.createElement("a"), { href: url, download: filename });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+</script>
+{% endblock %}

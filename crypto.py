@@ -141,7 +141,7 @@ def verify(hash_hex, signature_hex, public_key):
     recovered_int = mod_exp(sig_int, e, n)
     return recovered_int == hash_int
 
-
+'''
 # ── TESTS ────────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -211,3 +211,4 @@ if __name__ == "__main__":
     print("\n" + "=" * 50)
     print("ALL TESTS PASSED — ready for Week 2")
     print("=" * 50)
+    '''

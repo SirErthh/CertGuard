@@ -1,0 +1,339 @@
+{% extends "base.html" %}
+{% block title %}CertGuard — Anonymous Signing{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-md-8">
+
+    <h2 class="fw-bold mb-1">
+      <i class="bi bi-eye-slash-fill me-2" style="color:#6f42c1;"></i>Anonymous Blind Signing
+    </h2>
+    <p class="text-muted mb-4">
+      The authority signs your document <strong>without ever seeing its content</strong>.
+      All cryptographic blinding happens inside your browser — your document hash is never transmitted.
+    </p>
+
+    <!-- How it works -->
+    <div class="card border-0 mb-4" style="background:#f8f4ff;border-left:4px solid #6f42c1 !important;">
+      <div class="card-body p-3">
+        <h6 class="fw-bold mb-2" style="color:#6f42c1;"><i class="bi bi-diagram-2 me-1"></i>How Blind Signatures Work</h6>
+        <div class="row g-0">
+          <div class="col-md-6 small text-muted pe-3">
+            <p class="mb-1"><strong class="text-dark">1. Hash</strong> — Your browser hashes the document using SHA-256 via the Web Crypto API.</p>
+            <p class="mb-1"><strong class="text-dark">2. Blind</strong> — Browser generates a random secret <code>r</code> and computes <code>blinded = hash × r<sup>e</sup> mod n</code>. Only the blinded value is sent.</p>
+            <p class="mb-0"><strong class="text-dark">3. Sign</strong> — The server computes <code>blind_sig = blinded<sup>d</sup> mod n</code> and returns it. Server sees nothing about your document.</p>
+          </div>
+          <div class="col-md-6 small text-muted">
+            <p class="mb-1"><strong class="text-dark">4. Unblind</strong> — Browser computes <code>sig = blind_sig × r<sup>-1</sup> mod n</code>. This is a valid RSA signature on the original hash.</p>
+            <p class="mb-1"><strong class="text-dark">5. Verify</strong> — Use the standard verifier. The signature passes as normal RSA — there is no "blind" mode needed.</p>
+            <p class="mb-0 text-success fw-semibold"><i class="bi bi-lock-fill me-1"></i>The authority cannot link this signature to your document, ever.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Form -->
+    <div class="card shadow-sm border-0">
+      <div class="card-body p-4">
+        <div class="mb-3">
+          <label class="form-label fw-semibold">Authority Name</label>
+          <input type="text" id="authority" class="form-control" placeholder="e.g. TEST_AUTHORITY" />
+          <div class="form-text">Must be a registered authority with a key in the registry.</div>
+        </div>
+        <div class="mb-3">
+          <label class="form-label fw-semibold">Passphrase</label>
+          <input type="password" id="passphrase" class="form-control" placeholder="Passphrase for this authority's private key" />
+          <div class="form-text"><i class="bi bi-lock-fill text-warning me-1"></i>Decrypts the private key server-side. Your document hash is still never transmitted.</div>
+        </div>
+        <div class="mb-4">
+          <label class="form-label fw-semibold">Document to Sign</label>
+          <input type="file" id="document" class="form-control" />
+        </div>
+        <button class="btn w-100 text-white" id="signBtn" onclick="blindSign()"
+                style="background:#6f42c1;">
+          <i class="bi bi-eye-slash-fill me-1"></i>Sign Anonymously
+        </button>
+      </div>
+    </div>
+
+    <!-- Progress steps (hidden until signing starts) -->
+    <div id="progressSection" class="card shadow-sm border-0 mt-4 d-none">
+      <div class="card-body p-4">
+        <h6 class="fw-bold mb-3">Signing Progress</h6>
+        <div class="d-flex flex-column gap-2" id="steps">
+          <div class="step d-flex align-items-center gap-3" id="step1">
+            <div class="step-icon rounded-circle d-flex align-items-center justify-content-center flex-shrink-0"
+                 style="width:36px;height:36px;background:#e9ecef;">
+              <span class="fw-bold text-muted">1</span>
+            </div>
+            <div>
+              <div class="fw-semibold">Hash document</div>
+              <div class="text-muted small">SHA-256 via Web Crypto API — runs locally</div>
+            </div>
+          </div>
+          <div class="step d-flex align-items-center gap-3" id="step2">
+            <div class="step-icon rounded-circle d-flex align-items-center justify-content-center flex-shrink-0"
+                 style="width:36px;height:36px;background:#e9ecef;">
+              <span class="fw-bold text-muted">2</span>
+            </div>
+            <div>
+              <div class="fw-semibold">Fetch public key &amp; generate blinding factor <code>r</code></div>
+              <div class="text-muted small">Random 2048-bit <code>r</code> coprime to <code>n</code>, generated in browser</div>
+            </div>
+          </div>
+          <div class="step d-flex align-items-center gap-3" id="step3">
+            <div class="step-icon rounded-circle d-flex align-items-center justify-content-center flex-shrink-0"
+                 style="width:36px;height:36px;background:#e9ecef;">
+              <span class="fw-bold text-muted">3</span>
+            </div>
+            <div>
+              <div class="fw-semibold">Send blinded hash to authority</div>
+              <div class="text-muted small">Server computes <code>blinded<sup>d</sup> mod n</code> — never sees your hash</div>
+            </div>
+          </div>
+          <div class="step d-flex align-items-center gap-3" id="step4">
+            <div class="step-icon rounded-circle d-flex align-items-center justify-content-center flex-shrink-0"
+                 style="width:36px;height:36px;background:#e9ecef;">
+              <span class="fw-bold text-muted">4</span>
+            </div>
+            <div>
+              <div class="fw-semibold">Unblind signature locally</div>
+              <div class="text-muted small">Compute <code>sig = blind_sig × r<sup>-1</sup> mod n</code> — secret <code>r</code> never leaves browser</div>
+            </div>
+          </div>
+          <div class="step d-flex align-items-center gap-3" id="step5">
+            <div class="step-icon rounded-circle d-flex align-items-center justify-content-center flex-shrink-0"
+                 style="width:36px;height:36px;background:#e9ecef;">
+              <span class="fw-bold text-muted">5</span>
+            </div>
+            <div>
+              <div class="fw-semibold">Certificate ready</div>
+              <div class="text-muted small">Valid RSA signature — verifiable with the standard verifier</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Result -->
+    <div id="result" class="mt-4"></div>
+
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// ── RSA BigInt primitives (all browser-side) ─────────────────────────────────
+
+function modPow(base, exp, mod) {
+  if (mod === 1n) return 0n;
+  let result = 1n;
+  base = base % mod;
+  while (exp > 0n) {
+    if (exp % 2n === 1n) result = (result * base) % mod;
+    exp >>= 1n;
+    base = (base * base) % mod;
+  }
+  return result;
+}
+
+function modInverse(a, n) {
+  // Iterative extended Euclidean — safe for 2048-bit integers
+  let [old_r, r]   = [a, n];
+  let [old_s, s]   = [1n, 0n];
+  while (r !== 0n) {
+    const q = old_r / r;
+    [old_r, r] = [r, old_r - q * r];
+    [old_s, s] = [s, old_s - q * s];
+  }
+  if (old_r !== 1n) throw new Error("Modular inverse does not exist");
+  return ((old_s % n) + n) % n;
+}
+
+function gcd(a, b) {
+  while (b > 0n) { [a, b] = [b, a % b]; }
+  return a;
+}
+
+function randomCoprime(n) {
+  // Generate a random r in [2, n-1] that is coprime to n
+  // For RSA moduli (n = p*q with large primes), gcd(r,n)=1 with overwhelming probability
+  let r;
+  do {
+    const bytes = new Uint8Array(256);   // 2048 bits
+    crypto.getRandomValues(bytes);
+    r = 0n;
+    for (const b of bytes) r = (r << 8n) | BigInt(b);
+    r = r % n;
+  } while (r < 2n || gcd(r, n) !== 1n);
+  return r;
+}
+
+async function sha256Hex(arrayBuffer) {
+  const buf = await crypto.subtle.digest("SHA-256", arrayBuffer);
+  return Array.from(new Uint8Array(buf))
+    .map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+// ── Step indicator helpers ───────────────────────────────────────────────────
+
+function activateStep(n) {
+  for (let i = 1; i <= 5; i++) {
+    const el   = document.getElementById(`step${i}`);
+    const icon = el.querySelector(".step-icon");
+    const span = icon.querySelector("span");
+    if (i < n) {
+      icon.style.background = "#198754";
+      icon.innerHTML = `<i class="bi bi-check-lg text-white"></i>`;
+    } else if (i === n) {
+      icon.style.background = "#6f42c1";
+      icon.innerHTML = `<span class="spinner-border spinner-border-sm text-white"></span>`;
+    } else {
+      icon.style.background = "#e9ecef";
+      icon.innerHTML = `<span class="fw-bold text-muted">${i}</span>`;
+    }
+  }
+}
+
+function completeAllSteps() {
+  for (let i = 1; i <= 5; i++) {
+    const icon = document.getElementById(`step${i}`).querySelector(".step-icon");
+    icon.style.background = "#198754";
+    icon.innerHTML = `<i class="bi bi-check-lg text-white"></i>`;
+  }
+}
+
+// ── Main blind signing flow ──────────────────────────────────────────────────
+
+async function blindSign() {
+  const authority  = document.getElementById("authority").value.trim();
+  const passphrase = document.getElementById("passphrase").value;
+  const fileInput  = document.getElementById("document");
+  const resultDiv = document.getElementById("result");
+  const btn       = document.getElementById("signBtn");
+
+  if (!authority || !fileInput.files[0]) {
+    resultDiv.innerHTML = `<div class="alert alert-warning"><i class="bi bi-exclamation-triangle-fill me-2"></i>Please fill in all fields.</div>`;
+    return;
+  }
+
+  const file = fileInput.files[0];
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>Working…`;
+  resultDiv.innerHTML = "";
+  document.getElementById("progressSection").classList.remove("d-none");
+
+  try {
+    // ── Step 1: Hash the document locally ───────────────────────────────────
+    activateStep(1);
+    const buffer  = await file.arrayBuffer();
+    const hashHex = await sha256Hex(buffer);
+    const hashInt = BigInt("0x" + hashHex);
+    await tick();
+
+    // ── Step 2: Fetch public key and generate blinding factor ────────────────
+    activateStep(2);
+    const pkRes = await fetch(`/api/pubkey/${encodeURIComponent(authority)}`);
+    if (!pkRes.ok) {
+      const e = await pkRes.json();
+      throw new Error(e.error || "Failed to fetch public key");
+    }
+    const pkData = await pkRes.json();
+    const n = BigInt(pkData.n_hex);
+    const e = BigInt(pkData.e);
+    const fingerprint = pkData.fingerprint;
+
+    const r     = randomCoprime(n);
+    const r_e   = modPow(r, e, n);
+    const blind = (hashInt * r_e) % n;
+    await tick();
+
+    // ── Step 3: Send blinded hash to server (server never sees hashHex) ──────
+    activateStep(3);
+    const signRes = await fetch("/api/blind-sign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ authority, passphrase, blinded_hash: blind.toString(16) })
+    });
+    if (!signRes.ok) {
+      const e = await signRes.json();
+      throw new Error(e.error || "Blind signing failed");
+    }
+    const signData = await signRes.json();
+    const blindSig = BigInt(signData.blind_signature);   // Python hex() returns "0x..."
+    await tick();
+
+    // ── Step 4: Unblind — secret r never left the browser ───────────────────
+    activateStep(4);
+    const r_inv     = modInverse(r, n);
+    const signature = (blindSig * r_inv) % n;
+    await tick();
+
+    // ── Step 5: Build and download the certificate ───────────────────────────
+    activateStep(5);
+    const cert = {
+      authority,
+      document:      file.name,
+      timestamp:     new Date().toISOString(),
+      fingerprint,
+      document_hash: hashHex,
+      signature:     "0x" + signature.toString(16),
+      blind_signed:  true
+    };
+    const certStr  = JSON.stringify(cert, null, 2);
+    const certName = file.name + ".cert";
+    downloadText(certStr, certName);
+    await tick();
+
+    completeAllSteps();
+
+    resultDiv.innerHTML = `
+      <div class="alert p-4" style="background:#f8f4ff;border:1px solid #6f42c1;">
+        <div class="d-flex align-items-center gap-3 mb-2">
+          <i class="bi bi-eye-slash-fill display-5" style="color:#6f42c1;"></i>
+          <div>
+            <h4 class="mb-0 fw-bold">Signed Anonymously</h4>
+            <span class="text-muted small">Authority signed without seeing your document</span>
+          </div>
+        </div>
+        <hr/>
+        <div class="row small">
+          <div class="col-sm-4 text-muted">Document</div>
+          <div class="col-sm-8 fw-semibold">${file.name}</div>
+          <div class="col-sm-4 text-muted mt-1">Authority</div>
+          <div class="col-sm-8 mt-1">${authority}</div>
+          <div class="col-sm-4 text-muted mt-1">Certificate</div>
+          <div class="col-sm-8 mt-1"><code>${certName}</code></div>
+          <div class="col-sm-4 text-muted mt-1">What server saw</div>
+          <div class="col-sm-8 mt-1"><code class="text-danger">${blind.toString(16).slice(0,24)}… (blinded — meaningless without r)</code></div>
+          <div class="col-sm-4 text-muted mt-1">What server never saw</div>
+          <div class="col-sm-8 mt-1"><code class="text-success">${hashHex.slice(0,24)}… (your real document hash)</code></div>
+        </div>
+        <div class="alert alert-success mt-3 mb-0 small">
+          <i class="bi bi-info-circle-fill me-1"></i>
+          Verify this certificate with the standard <a href="/verifier">Verify Document</a> page — it works identically to a regular signature.
+        </div>
+      </div>`;
+
+  } catch (err) {
+    resultDiv.innerHTML = `<div class="alert alert-danger"><i class="bi bi-x-circle-fill me-2"></i>${err.message}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = `<i class="bi bi-eye-slash-fill me-1"></i>Sign Anonymously`;
+  }
+}
+
+function downloadText(text, filename) {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  const a   = Object.assign(document.createElement("a"), { href: url, download: filename });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+// Yield to the browser so the UI can repaint between steps
+function tick() { return new Promise(r => setTimeout(r, 80)); }
+</script>
+{% endblock %}

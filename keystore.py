@@ -16,11 +16,14 @@ def pin_key(authority, fingerprint):
     store[authority] = fingerprint
     save_store(store)
 
-def check_key(authority, fingerprint):
+def check_key(authority, fingerprint, rotated=False):
     store = load_store()
     if authority not in store:
         pin_key(authority, fingerprint)
-        return "first_use"      # first time — pinned
+        return "first_use"          # first time — pinned
     if store[authority] == fingerprint:
-        return "ok"             # matches pinned key
-    return "warning"            # KEY CHANGED — possible attack
+        return "ok"                 # matches pinned key
+    if rotated:
+        pin_key(authority, fingerprint)   # legitimate rotation — update pin
+        return "rotated"
+    return "warning"                # key changed with no rotation record — possible attack

@@ -1,0 +1,235 @@
+{% extends "base.html" %}
+{% block title %}CertGuard — Sign Credentials{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-md-8">
+
+    <h2 class="fw-bold mb-1">
+      <i class="bi bi-diagram-3-fill text-success me-2"></i>Sign Selective Credentials
+    </h2>
+    <p class="text-muted mb-4">
+      Sign a structured credential field by field using a <strong>Merkle tree</strong>.
+      Each field gets its own hash. The authority signs only the Merkle root.
+      Later, any subset of fields can be disclosed and verified independently.
+    </p>
+
+    <!-- How it works -->
+    <div class="card border-0 mb-4 bg-light">
+      <div class="card-body p-3">
+        <h6 class="fw-bold text-muted mb-2"><i class="bi bi-diagram-3 me-1"></i>How Merkle Credentials Work</h6>
+        <div class="row small text-muted g-2">
+          <div class="col-md-3 text-center">
+            <div class="fw-semibold text-dark mb-1">1. Hash Fields</div>
+            Each field → <code>SHA-256(name:value)</code>
+          </div>
+          <div class="col-md-3 text-center">
+            <div class="fw-semibold text-dark mb-1">2. Build Tree</div>
+            Pair and hash leaves up to a single Merkle root
+          </div>
+          <div class="col-md-3 text-center">
+            <div class="fw-semibold text-dark mb-1">3. Sign Root</div>
+            Authority signs only the root — one RSA signature covers all fields
+          </div>
+          <div class="col-md-3 text-center">
+            <div class="fw-semibold text-dark mb-1">4. Disclose Selectively</div>
+            Reveal any fields + their Merkle paths without exposing the rest
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card shadow-sm border-0">
+      <div class="card-body p-4">
+
+        <div class="mb-3">
+          <label class="form-label fw-semibold">Authority Name</label>
+          <input type="text" id="authority" class="form-control" placeholder="e.g. TEST_AUTHORITY" />
+        </div>
+        <div class="mb-3">
+          <label class="form-label fw-semibold">Passphrase</label>
+          <input type="password" id="passphrase" class="form-control" placeholder="Passphrase for this authority's private key" />
+          <div class="form-text"><i class="bi bi-lock-fill text-warning me-1"></i>Required to decrypt the private key before signing the Merkle root.</div>
+        </div>
+
+        <label class="form-label fw-semibold">Credential Fields</label>
+        <div class="table-responsive mb-2">
+          <table class="table table-bordered align-middle mb-0" id="fieldsTable">
+            <thead class="table-light">
+              <tr>
+                <th style="width:35%">Field Name</th>
+                <th>Value</th>
+                <th style="width:48px"></th>
+              </tr>
+            </thead>
+            <tbody id="fieldsBody">
+              <!-- rows injected by JS -->
+            </tbody>
+          </table>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-secondary mb-4" onclick="addField()">
+          <i class="bi bi-plus-lg me-1"></i>Add Field
+        </button>
+
+        <button class="btn btn-success w-100" id="signBtn" onclick="signCredential()">
+          <i class="bi bi-diagram-3-fill me-1"></i>Sign Credential
+        </button>
+
+        <div id="signResult" class="mt-4"></div>
+      </div>
+    </div>
+
+    <div class="card mt-4 border-0 bg-light">
+      <div class="card-body p-3 small text-muted">
+        <i class="bi bi-info-circle me-1"></i>
+        After signing, use the <a href="/disclosure">Selective Disclosure</a> page to generate a proof
+        that reveals only the fields you choose — without exposing the rest of the credential.
+      </div>
+    </div>
+
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const DEFAULT_FIELDS = [
+  { name: "name",            value: "Alice Johnson" },
+  { name: "student_id",      value: "6688123" },
+  { name: "degree",          value: "Computer Science" },
+  { name: "gpa",             value: "3.85" },
+  { name: "graduation_year", value: "2026" },
+  { name: "institution",     value: "SIIT" }
+];
+
+function addField(name = "", value = "") {
+  const tbody = document.getElementById("fieldsBody");
+  const idx   = tbody.rows.length;
+  const row   = tbody.insertRow();
+  row.innerHTML = `
+    <td><input type="text" class="form-control form-control-sm field-name" value="${escHtml(name)}" placeholder="field_name" /></td>
+    <td><input type="text" class="form-control form-control-sm field-value" value="${escHtml(value)}" placeholder="value" /></td>
+    <td class="text-center">
+      <button type="button" class="btn btn-sm btn-outline-danger p-1 lh-1" onclick="this.closest('tr').remove()">
+        <i class="bi bi-x-lg"></i>
+      </button>
+    </td>`;
+}
+
+function escHtml(s) {
+  return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+}
+
+function collectFields() {
+  const fields = {};
+  let valid = true;
+  document.querySelectorAll("#fieldsBody tr").forEach(row => {
+    const name  = row.querySelector(".field-name").value.trim();
+    const value = row.querySelector(".field-value").value.trim();
+    if (name && value) {
+      if (fields[name] !== undefined) valid = false; // duplicate
+      fields[name] = value;
+    }
+  });
+  return valid ? fields : null;
+}
+
+async function signCredential() {
+  const authority  = document.getElementById("authority").value.trim();
+  const passphrase = document.getElementById("passphrase").value;
+  const resultDiv = document.getElementById("signResult");
+  const btn       = document.getElementById("signBtn");
+
+  if (!authority) {
+    resultDiv.innerHTML = `<div class="alert alert-warning">Please enter an authority name.</div>`;
+    return;
+  }
+
+  const fields = collectFields();
+  if (!fields || Object.keys(fields).length === 0) {
+    resultDiv.innerHTML = `<div class="alert alert-warning">Add at least one field, and ensure no duplicate field names.</div>`;
+    return;
+  }
+
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>Building Merkle tree &amp; signing…`;
+  resultDiv.innerHTML = "";
+
+  const fd = new FormData();
+  fd.append("authority", authority);
+  fd.append("passphrase", passphrase);
+  fd.append("fields", JSON.stringify(fields));
+
+  try {
+    const res = await fetch("/api/sign-selective", { method: "POST", body: fd });
+
+    if (!res.ok) {
+      let msg = "Signing failed.";
+      try { const d = await res.json(); msg = d.error || msg; } catch {}
+      resultDiv.innerHTML = `<div class="alert alert-danger"><i class="bi bi-x-circle-fill me-2"></i>${msg}</div>`;
+      return;
+    }
+
+    // Receive cert file and parse it for display
+    const blob    = await res.blob();
+    const text    = await blob.text();
+    const cert    = JSON.parse(text);
+    const fname   = `selective_${authority}_credential.cert`;
+
+    // Trigger download
+    const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+    const a   = Object.assign(document.createElement("a"), { href: url, download: fname });
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+
+    // Build field table for display
+    let fieldRows = "";
+    for (const [k, v] of Object.entries(cert.fields)) {
+      fieldRows += `
+        <tr>
+          <td><code>${k}</code></td>
+          <td>${v.value}</td>
+          <td><code class="small text-muted">${v.leaf_hash.slice(0,16)}…</code></td>
+        </tr>`;
+    }
+
+    resultDiv.innerHTML = `
+      <div class="alert alert-success p-4">
+        <div class="d-flex align-items-center gap-3 mb-2">
+          <i class="bi bi-diagram-3-fill display-5 text-success"></i>
+          <div>
+            <h4 class="mb-0 fw-bold">Credential Signed</h4>
+            <span class="text-muted small">${Object.keys(cert.fields).length} fields — Merkle root signed by <strong>${authority}</strong></span>
+          </div>
+        </div>
+        <hr/>
+        <div class="row small mb-2">
+          <div class="col-sm-3 text-muted">Merkle Root</div>
+          <div class="col-sm-9"><code>${cert.merkle_root.slice(0,32)}…</code></div>
+          <div class="col-sm-3 text-muted mt-1">Certificate</div>
+          <div class="col-sm-9 mt-1"><code>${fname}</code></div>
+        </div>
+        <table class="table table-sm table-bordered mb-0 small">
+          <thead class="table-light"><tr><th>Field</th><th>Value</th><th>Leaf Hash</th></tr></thead>
+          <tbody>${fieldRows}</tbody>
+        </table>
+      </div>
+      <div class="alert alert-info mt-2 small mb-0">
+        <i class="bi bi-arrow-right-circle-fill me-1"></i>
+        Now go to <a href="/disclosure">Selective Disclosure</a> — upload this cert and choose which fields to reveal.
+      </div>`;
+
+  } catch (err) {
+    resultDiv.innerHTML = `<div class="alert alert-danger"><i class="bi bi-x-circle-fill me-2"></i>${err.message}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = `<i class="bi bi-diagram-3-fill me-1"></i>Sign Credential`;
+  }
+}
+
+// Pre-populate default fields on load
+DEFAULT_FIELDS.forEach(f => addField(f.name, f.value));
+</script>
+{% endblock %}
